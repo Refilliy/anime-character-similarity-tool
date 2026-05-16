@@ -40,14 +40,48 @@ python -m pip install torch torchvision --index-url https://download.pytorch.org
 python -m pip install -r requirements.txt
 ```
 
+## CUDA 사용
+
+`Device`에서 `cuda`를 쓰려면 NVIDIA GPU와 CUDA 지원 PyTorch가 필요합니다.
+
+현재 설치된 PyTorch가 CPU 전용인지 확인하려면:
+
+```bat
+.venv\Scripts\python.exe -c "import torch; print(torch.__version__); print(torch.cuda.is_available()); print(torch.version.cuda)"
+```
+
+`2.x.x+cpu`, `False`, `None`처럼 나오면 CPU 전용 PyTorch입니다. 이 경우 GUI에서는 `auto` 또는 `cpu`를 사용하세요.
+
+NVIDIA GPU로 가속하려면 PyTorch 공식 설치 페이지에서 `Windows`, `Pip`, 원하는 `CUDA` 버전을 선택한 뒤 표시되는 명령어로 `.venv` 안의 PyTorch를 다시 설치하세요.
+
+공식 설치 페이지: https://pytorch.org/get-started/locally/
+
 ## 사용법
 
 1. `기준 캐릭터 이미지` 영역에 기준 이미지를 드롭하거나 버튼으로 선택합니다.
 2. `생성 이미지들` 영역에 비교할 이미지 또는 폴더를 드롭합니다.
 3. 필요하면 `기준 얼굴 지정` 또는 `비교 얼굴 지정` 버튼으로 얼굴 영역을 직접 드래그 지정합니다.
-4. 필요하면 Model, Pretrained, Device, Face weight를 조정합니다.
+4. 필요하면 Model, Pretrained, Device, Face weight를 드롭다운/슬라이더로 조정합니다.
 5. `유사도 계산`을 누릅니다.
 6. 결과가 score 높은 순으로 정렬됩니다. 행을 더블클릭하면 원본 이미지가 열립니다.
+
+## 모델 선택 기준
+
+GUI의 `Model`과 `Pretrained`는 직접 입력하지 않고 드롭다운에서 선택합니다. 모델을 선택하면 사용 가능한 pretrained 가중치 목록만 표시됩니다.
+
+- `ViT-B-32`: 기본 추천. 빠르고 가벼워 CPU나 대량 비교에 무난합니다.
+- `ViT-B-16`: B/32보다 조금 더 세밀합니다. 속도와 품질 균형이 좋습니다.
+- `ViT-L-14`: 더 큰 모델입니다. 품질은 좋아질 수 있지만 CPU에서는 느리고 VRAM을 더 씁니다.
+- `ViT-H/G/bigG` 계열: 대형 모델입니다. 의미 이해력은 강하지만 RTX 3060에서도 VRAM 부담이 큽니다.
+- `RN` 계열: ResNet 기반 구형 CLIP입니다. 가볍지만 ViT 계열보다 성능이 낮을 수 있습니다.
+- `ConvNeXt`, `EVA`, `SigLIP`, `CoCa` 계열: OpenCLIP에 포함된 다른 구조의 모델입니다. 품질은 좋을 수 있지만 모델별 속도와 메모리 사용량 차이가 큽니다.
+
+Pretrained 기준은 다음처럼 보면 됩니다.
+
+- `laion2b`: 대규모 웹 이미지 기반. 기본값으로 쓰기 좋습니다.
+- `openai`: 원본 CLIP 가중치입니다. 안정적인 비교 기준으로 쓸 수 있습니다.
+- `datacomp`, `metaclip`, `commonpool`: 비교적 최신/정제 데이터 기반의 범용 가중치입니다.
+- `yfcc`, `laion400m`: 구형 또는 더 작은 데이터 기반 가중치입니다.
 
 ## 수동 얼굴 영역 지정
 

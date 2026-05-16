@@ -114,6 +114,68 @@ def is_image_file(path: Path) -> bool:
     return path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS
 
 
+def build_openclip_options() -> dict[str, list[str]]:
+    options: dict[str, list[str]] = {}
+    try:
+        pairs = open_clip.list_pretrained()
+    except Exception:
+        pairs = [(DEFAULT_MODEL, DEFAULT_PRETRAINED)]
+
+    for model_name, pretrained_name in pairs:
+        options.setdefault(str(model_name), []).append(str(pretrained_name))
+
+    options.setdefault(DEFAULT_MODEL, [])
+    if DEFAULT_PRETRAINED not in options[DEFAULT_MODEL]:
+        options[DEFAULT_MODEL].append(DEFAULT_PRETRAINED)
+
+    return {
+        model_name: sorted(set(pretrained_names), key=str.casefold)
+        for model_name, pretrained_names in sorted(options.items(), key=lambda item: item[0].casefold())
+    }
+
+
+def describe_model(model_name: str) -> str:
+    lower = model_name.lower()
+    if lower.startswith("vit-b-32"):
+        return "ViT-B/32: 빠르고 가벼운 기본형. 대량 비교와 CPU 실행에 무난합니다."
+    if lower.startswith("vit-b-16"):
+        return "ViT-B/16: B/32보다 세밀한 패치로 비교해 정확도와 속도의 균형이 좋습니다."
+    if lower.startswith("vit-l-14"):
+        return "ViT-L/14: 더 큰 모델. 유사도 품질은 좋지만 CPU에서는 느리고 VRAM을 더 씁니다."
+    if any(token in lower for token in ("vit-h", "vit-g", "vit-big", "vit-so", "vit-e")):
+        return "대형 ViT: 의미 이해력은 강하지만 매우 느리고 VRAM 요구량이 큽니다."
+    if lower.startswith("rn"):
+        return "ResNet 계열: 오래된 CNN 기반 CLIP. 비교적 가볍지만 ViT 계열보다 표현력이 낮을 수 있습니다."
+    if "convnext" in lower:
+        return "ConvNeXt 계열: CNN 기반 최신 계열. 품질은 좋지만 모델에 따라 무겁습니다."
+    if "eva" in lower:
+        return "EVA 계열: 큰 ViT 기반 고성능 모델. 정확도 우선일 때 좋지만 무겁습니다."
+    if "siglip" in lower:
+        return "SigLIP 계열: CLIP과 유사한 이미지-텍스트 임베딩 모델. 일반 의미 비교에 강합니다."
+    if "coca" in lower:
+        return "CoCa 계열: CLIP식 비교와 캡션 학습을 함께 사용한 모델입니다."
+    return "OpenCLIP 모델: 이미지 특징을 벡터로 바꿔 cosine similarity 비교에 사용합니다."
+
+
+def describe_pretrained(pretrained_name: str) -> str:
+    lower = pretrained_name.lower()
+    if "laion2b" in lower:
+        return "LAION-2B: 매우 큰 웹 이미지 데이터 기반. 범용 이미지 비교 기본값으로 좋습니다."
+    if "laion400m" in lower:
+        return "LAION-400M: LAION 기반의 비교적 오래된 범용 가중치입니다."
+    if lower == "openai":
+        return "OpenAI: 원본 CLIP 가중치. 안정적인 기준점으로 쓸 수 있습니다."
+    if "datacomp" in lower:
+        return "DataComp: 정제된 데이터셋 기반. 최신 범용 성능이 좋은 편입니다."
+    if "commonpool" in lower:
+        return "CommonPool: 대규모 공개 데이터 기반 가중치입니다."
+    if "metaclip" in lower:
+        return "MetaCLIP: 데이터 정제 방식에 초점을 둔 범용 CLIP 가중치입니다."
+    if "yfcc" in lower:
+        return "YFCC: Flickr 기반 구형 데이터셋 가중치입니다."
+    return "선택한 모델 구조에 맞는 pretrained 가중치입니다."
+
+
 def iter_image_files(paths: Iterable[Path]) -> list[Path]:
     found: list[Path] = []
     for path in paths:
@@ -252,7 +314,14 @@ class ClipEngine:
     def _resolve_device(device_mode: str) -> torch.device:
         if device_mode == "cuda":
             if not torch.cuda.is_available():
-                raise RuntimeError("CUDA가 선택되었지만 현재 환경에서 사용할 수 없습니다.")
+                cuda_build = torch.version.cuda or "없음"
+                raise RuntimeError(
+                    "CUDA가 선택되었지만 현재 PyTorch에서 CUDA를 사용할 수 없습니다.\n\n"
+                    f"torch: {torch.__version__}\n"
+                    f"torch CUDA build: {cuda_build}\n"
+                    f"CUDA device count: {torch.cuda.device_count()}\n\n"
+                    "Device를 auto/cpu로 바꾸거나, NVIDIA GPU가 있다면 CUDA 지원 PyTorch를 설치하세요."
+                )
             return torch.device("cuda")
         if device_mode == "cpu":
             return torch.device("cpu")
@@ -520,9 +589,24 @@ class SimilarityApp:
         self.output_queue: "queue.Queue[tuple[str, object]]" = queue.Queue()
         self.worker: Optional[SimilarityWorker] = None
 
-        self.model_var = tk.StringVar(value=DEFAULT_MODEL)
-        self.pretrained_var = tk.StringVar(value=DEFAULT_PRETRAINED)
+        self.openclip_options = build_openclip_options()
+        self.model_names = tuple(self.openclip_options.keys())
+        initial_model = DEFAULT_MODEL if DEFAULT_MODEL in self.openclip_options else self.model_names[0]
+        initial_pretrained_options = self.openclip_options[initial_model]
+        initial_pretrained = (
+            DEFAULT_PRETRAINED
+            if DEFAULT_PRETRAINED in initial_pretrained_options
+            else initial_pretrained_options[0]
+        )
+
+        self.model_var = tk.StringVar(value=initial_model)
+        self.pretrained_var = tk.StringVar(value=initial_pretrained)
+        self.model_hint_var = tk.StringVar(
+            value=self._model_hint(initial_model, initial_pretrained)
+        )
+        self.device_options = ("auto", "cpu", "cuda") if torch.cuda.is_available() else ("auto", "cpu")
         self.device_var = tk.StringVar(value="auto")
+        self.device_note_var = tk.StringVar(value=self._device_note())
         self.face_weight_var = tk.DoubleVar(value=DEFAULT_FACE_WEIGHT)
         self.face_weight_label_var = tk.StringVar(value="70%")
         self.status_var = tk.StringVar(value="기준 이미지와 생성 이미지를 드래그 앤 드롭하세요.")
@@ -547,6 +631,32 @@ class SimilarityApp:
         style.configure("Treeview", rowheight=108, font=("Segoe UI", 10))
         style.configure("Treeview.Heading", font=("Segoe UI Semibold", 10))
 
+    def _device_note(self) -> str:
+        if torch.cuda.is_available():
+            return f"CUDA 사용 가능: {torch.cuda.get_device_name(0)}"
+        if "+cpu" in torch.__version__ or torch.version.cuda is None:
+            return "CUDA 없음: CPU 전용 PyTorch"
+        return "CUDA 없음: GPU/드라이버 확인 필요"
+
+    def _model_hint(self, model_name: str, pretrained_name: str) -> str:
+        return f"{describe_model(model_name)} / {describe_pretrained(pretrained_name)}"
+
+    def _on_model_selected(self, _event=None) -> None:
+        model_name = self.model_var.get()
+        pretrained_options = self.openclip_options.get(model_name, [DEFAULT_PRETRAINED])
+        self.pretrained_combo.configure(values=pretrained_options)
+        if self.pretrained_var.get() not in pretrained_options:
+            preferred = (
+                DEFAULT_PRETRAINED
+                if model_name == DEFAULT_MODEL and DEFAULT_PRETRAINED in pretrained_options
+                else pretrained_options[0]
+            )
+            self.pretrained_var.set(preferred)
+        self._on_pretrained_selected()
+
+    def _on_pretrained_selected(self, _event=None) -> None:
+        self.model_hint_var.set(self._model_hint(self.model_var.get(), self.pretrained_var.get()))
+
     def _build_layout(self) -> None:
         outer = ttk.Frame(self.root, padding=16)
         outer.pack(fill="both", expand=True)
@@ -565,19 +675,36 @@ class SimilarityApp:
         settings = ttk.Frame(outer)
         settings.pack(fill="x", pady=(0, 12))
         ttk.Label(settings, text="Model").pack(side="left")
-        ttk.Entry(settings, textvariable=self.model_var, width=16).pack(side="left", padx=(6, 12))
-        ttk.Label(settings, text="Pretrained").pack(side="left")
-        ttk.Entry(settings, textvariable=self.pretrained_var, width=24).pack(
-            side="left", padx=(6, 12)
+        self.model_combo = ttk.Combobox(
+            settings,
+            textvariable=self.model_var,
+            values=self.model_names,
+            width=24,
+            state="readonly",
         )
+        self.model_combo.pack(side="left", padx=(6, 12))
+        self.model_combo.bind("<<ComboboxSelected>>", self._on_model_selected)
+        ttk.Label(settings, text="Pretrained").pack(side="left")
+        self.pretrained_combo = ttk.Combobox(
+            settings,
+            textvariable=self.pretrained_var,
+            values=self.openclip_options[self.model_var.get()],
+            width=28,
+            state="readonly",
+        )
+        self.pretrained_combo.pack(side="left", padx=(6, 12))
+        self.pretrained_combo.bind("<<ComboboxSelected>>", self._on_pretrained_selected)
         ttk.Label(settings, text="Device").pack(side="left")
         ttk.Combobox(
             settings,
             textvariable=self.device_var,
-            values=("auto", "cpu", "cuda"),
+            values=self.device_options,
             width=8,
             state="readonly",
-        ).pack(side="left", padx=(6, 12))
+        ).pack(side="left", padx=(6, 6))
+        ttk.Label(settings, textvariable=self.device_note_var, style="Subtle.TLabel").pack(
+            side="left", padx=(0, 12)
+        )
         ttk.Label(settings, text="Face weight").pack(side="left")
         ttk.Scale(
             settings,
@@ -588,6 +715,13 @@ class SimilarityApp:
             length=130,
         ).pack(side="left", padx=(6, 4))
         ttk.Label(settings, textvariable=self.face_weight_label_var, width=4).pack(side="left")
+
+        ttk.Label(
+            outer,
+            textvariable=self.model_hint_var,
+            style="Subtle.TLabel",
+            wraplength=980,
+        ).pack(anchor="w", pady=(0, 12))
 
         input_grid = ttk.Frame(outer)
         input_grid.pack(fill="x", pady=(0, 12))
@@ -889,6 +1023,16 @@ class SimilarityApp:
     def _run_similarity(self) -> None:
         if self.worker and self.worker.is_alive():
             messagebox.showinfo("진행 중", "이미 계산이 진행 중입니다.")
+            return
+        if self.device_var.get() == "cuda" and not torch.cuda.is_available():
+            messagebox.showwarning(
+                "CUDA 사용 불가",
+                "현재 환경에서는 CUDA를 사용할 수 없습니다.\n"
+                f"torch: {torch.__version__}\n"
+                f"torch CUDA build: {torch.version.cuda or '없음'}\n\n"
+                "Device를 auto 또는 cpu로 두고 실행하세요.",
+            )
+            self.device_var.set("auto")
             return
         if self.reference_path is None:
             messagebox.showwarning("기준 이미지 필요", "기준 캐릭터 이미지를 먼저 선택하세요.")
