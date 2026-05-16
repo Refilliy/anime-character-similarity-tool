@@ -437,15 +437,24 @@ class DropPanel(ttk.Frame):
 
 
 class FaceBoxDialog:
-    def __init__(self, master: tk.Misc, path: Path, existing_box: Optional[FaceBox]) -> None:
+    def __init__(
+        self,
+        master: tk.Misc,
+        path: Path,
+        existing_box: Optional[FaceBox],
+        allow_next: bool = False,
+        position_text: str = "",
+    ) -> None:
         self.window = tk.Toplevel(master)
-        self.window.title(f"얼굴 영역 지정 - {path.name}")
+        title_prefix = f"얼굴 영역 지정 {position_text}" if position_text else "얼굴 영역 지정"
+        self.window.title(f"{title_prefix} - {path.name}")
         self.window.geometry("+120+80")
         self.window.transient(master)
         self.window.grab_set()
 
         self.path = path
         self.result: Optional[FaceBox] = None
+        self.action = "cancel"
         self.clear_requested = False
         self.start: Optional[tuple[int, int]] = None
         self.current_display_box: Optional[FaceBox] = None
@@ -461,9 +470,16 @@ class FaceBoxDialog:
         outer = ttk.Frame(self.window, padding=12)
         outer.pack(fill="both", expand=True)
 
+        if position_text:
+            ttk.Label(
+                outer,
+                text=f"{position_text}  {path.name}",
+                font=("Segoe UI Semibold", 10),
+            ).pack(anchor="w", pady=(0, 4))
+
         ttk.Label(
             outer,
-            text="마우스로 얼굴 영역을 드래그해서 지정하세요. 저장하면 자동 얼굴 검출보다 우선 사용됩니다.",
+            text="마우스로 얼굴 영역을 드래그해서 지정하세요. 다음 이미지는 현재 영역을 저장한 뒤 넘어갑니다.",
             style="Subtle.TLabel",
         ).pack(anchor="w", pady=(0, 8))
 
@@ -488,10 +504,18 @@ class FaceBoxDialog:
         buttons.pack(fill="x", pady=(10, 0))
         ttk.Button(buttons, text="자동 검출 사용", command=self._clear).pack(side="left")
         ttk.Button(buttons, text="취소", command=self.window.destroy).pack(side="right")
-        ttk.Button(buttons, text="저장", command=self._save).pack(side="right", padx=(0, 8))
+        if allow_next:
+            ttk.Button(buttons, text="다음 이미지", command=lambda: self._save("next")).pack(
+                side="right",
+                padx=(0, 8),
+            )
+        ttk.Button(buttons, text="저장", command=lambda: self._save("save")).pack(
+            side="right",
+            padx=(0, 8),
+        )
 
         self.window.bind("<Escape>", lambda _event: self.window.destroy())
-        self.window.bind("<Return>", lambda _event: self._save())
+        self.window.bind("<Return>", lambda _event: self._save("save"))
         self.window.bind("<Delete>", lambda _event: self._clear())
         self.window.focus_set()
 
@@ -544,7 +568,7 @@ class FaceBoxDialog:
         self._on_drag(event)
         self.start = None
 
-    def _save(self) -> None:
+    def _save(self, action: str) -> None:
         if self.current_display_box is None:
             messagebox.showwarning("영역 필요", "얼굴 영역을 먼저 드래그해서 지정하세요.", parent=self.window)
             return
@@ -562,10 +586,12 @@ class FaceBoxDialog:
             return
 
         self.result = normalized
+        self.action = action
         self.window.destroy()
 
     def _clear(self) -> None:
         self.clear_requested = True
+        self.action = "clear"
         self.window.destroy()
 
 
@@ -588,6 +614,18 @@ class SimilarityApp:
         self.thumbnail_cache: dict[str, ImageTk.PhotoImage] = {}
         self.output_queue: "queue.Queue[tuple[str, object]]" = queue.Queue()
         self.worker: Optional[SimilarityWorker] = None
+        self.sort_column: Optional[str] = None
+        self.sort_reverse = False
+        self.tree_headings = {
+            "#0": "Thumbnail / File",
+            "score": "Score",
+            "cosine": "Cosine",
+            "face": "Face",
+            "full": "Full",
+            "roi": "Face ROI",
+            "path": "Path",
+        }
+        self.numeric_tree_columns = {"score", "cosine", "face", "full"}
 
         self.openclip_options = build_openclip_options()
         self.model_names = tuple(self.openclip_options.keys())
@@ -656,6 +694,60 @@ class SimilarityApp:
 
     def _on_pretrained_selected(self, _event=None) -> None:
         self.model_hint_var.set(self._model_hint(self.model_var.get(), self.pretrained_var.get()))
+
+    def _configure_tree_headings(self) -> None:
+        for column, label in self.tree_headings.items():
+            self.tree.heading(
+                column,
+                text=self._heading_text(column),
+                command=lambda selected_column=column: self._sort_tree_by(selected_column),
+            )
+
+    def _heading_text(self, column: str) -> str:
+        label = self.tree_headings[column]
+        if column != self.sort_column:
+            return label
+        direction = "desc" if self.sort_reverse else "asc"
+        return f"{label} {direction}"
+
+    def _tree_sort_value(self, item_id: str, column: str):
+        if column == "#0":
+            return self.tree.item(item_id, "text").casefold()
+
+        value_indexes = {
+            "score": 0,
+            "cosine": 1,
+            "face": 2,
+            "full": 3,
+            "roi": 4,
+            "path": 5,
+        }
+        values = self.tree.item(item_id, "values")
+        raw_value = str(values[value_indexes[column]]) if len(values) > value_indexes[column] else ""
+
+        if column in self.numeric_tree_columns:
+            try:
+                return float(raw_value)
+            except ValueError:
+                return float("-inf")
+        return raw_value.casefold()
+
+    def _sort_tree_by(self, column: str) -> None:
+        if self.sort_column == column:
+            self.sort_reverse = not self.sort_reverse
+        else:
+            self.sort_column = column
+            self.sort_reverse = column in self.numeric_tree_columns
+
+        sorted_items = sorted(
+            self.tree.get_children(""),
+            key=lambda item_id: self._tree_sort_value(item_id, column),
+            reverse=self.sort_reverse,
+        )
+        for index, item_id in enumerate(sorted_items):
+            self.tree.move(item_id, "", index)
+
+        self._configure_tree_headings()
 
     def _build_layout(self) -> None:
         outer = ttk.Frame(self.root, padding=16)
@@ -784,13 +876,7 @@ class SimilarityApp:
 
         columns = ("score", "cosine", "face", "full", "roi", "path")
         self.tree = ttk.Treeview(outer, columns=columns, show="tree headings", selectmode="browse")
-        self.tree.heading("#0", text="Thumbnail / File")
-        self.tree.heading("score", text="Score")
-        self.tree.heading("cosine", text="Cosine")
-        self.tree.heading("face", text="Face")
-        self.tree.heading("full", text="Full")
-        self.tree.heading("roi", text="Face ROI")
-        self.tree.heading("path", text="Path")
+        self._configure_tree_headings()
         self.tree.column("#0", width=270, anchor="w")
         self.tree.column("score", width=90, anchor="center")
         self.tree.column("cosine", width=90, anchor="center")
@@ -868,11 +954,15 @@ class SimilarityApp:
         self._edit_face_box(self.reference_path)
 
     def _select_candidate_face(self) -> None:
-        candidate_path = self._selected_candidate_path()
-        if candidate_path is None:
-            candidate_path = self._ask_candidate_path()
-        if candidate_path is not None:
+        if not self.candidate_paths:
+            messagebox.showwarning("생성 이미지 필요", "비교할 생성 이미지를 먼저 추가하세요.")
+            return
+
+        candidate_path = self._selected_candidate_path() or self.candidate_paths[0]
+        if len(self.candidate_paths) == 1:
             self._edit_face_box(candidate_path)
+        else:
+            self._edit_candidate_face_sequence(candidate_path)
 
     def _selected_candidate_path(self) -> Optional[Path]:
         selected = self.tree.selection()
@@ -937,11 +1027,8 @@ class SimilarityApp:
 
         return selected_path[0] if selected_path else None
 
-    def _edit_face_box(self, path: Path) -> None:
+    def _apply_face_dialog_result(self, path: Path, dialog: FaceBoxDialog) -> bool:
         key = self._path_key(path)
-        dialog = FaceBoxDialog(self.root, path, self.manual_face_boxes.get(key))
-        self.root.wait_window(dialog.window)
-
         if dialog.clear_requested:
             self.manual_face_boxes.pop(key, None)
             self.status_var.set(f"자동 얼굴 검출 사용: {path.name} / 유사도 계산을 다시 누르세요.")
@@ -952,11 +1039,58 @@ class SimilarityApp:
                 f"수동 얼굴 영역 저장: {path.name} ({left}, {top})-({right}, {bottom}) / 유사도 계산을 다시 누르세요."
             )
         else:
-            return
+            return False
 
         self._refresh_reference_label()
         self._refresh_candidate_count()
         self._update_tree_face_source(path)
+        return True
+
+    def _edit_face_box(self, path: Path) -> bool:
+        key = self._path_key(path)
+        dialog = FaceBoxDialog(self.root, path, self.manual_face_boxes.get(key))
+        self.root.wait_window(dialog.window)
+        return self._apply_face_dialog_result(path, dialog)
+
+    def _edit_candidate_face_sequence(self, start_path: Path) -> None:
+        try:
+            start_index = next(
+                index
+                for index, path in enumerate(self.candidate_paths)
+                if path.resolve() == start_path.resolve()
+            )
+        except StopIteration:
+            start_index = 0
+
+        edited_count = 0
+        total = len(self.candidate_paths)
+        index = start_index
+        while index < total:
+            path = self.candidate_paths[index]
+            key = self._path_key(path)
+            allow_next = index < total - 1
+            dialog = FaceBoxDialog(
+                self.root,
+                path,
+                self.manual_face_boxes.get(key),
+                allow_next=allow_next,
+                position_text=f"{index + 1}/{total}",
+            )
+            self.root.wait_window(dialog.window)
+
+            changed = self._apply_face_dialog_result(path, dialog)
+            if changed:
+                edited_count += 1
+
+            if dialog.action == "next" and allow_next:
+                index += 1
+                continue
+            break
+
+        if edited_count:
+            self.status_var.set(
+                f"수동 얼굴 영역 {edited_count}개 반영됨 / 유사도 계산을 다시 누르세요."
+            )
 
     def _update_tree_face_source(self, path: Path) -> None:
         item_id = str(path)
@@ -999,7 +1133,10 @@ class SimilarityApp:
         self.thumbnail_cache.clear()
 
     def _render_candidate_rows(self) -> None:
+        self.sort_column = None
+        self.sort_reverse = False
         self._clear_results()
+        self._configure_tree_headings()
         for index, path in enumerate(self.candidate_paths, start=1):
             image = self._make_thumbnail(path)
             key = str(path)
@@ -1110,7 +1247,10 @@ class SimilarityApp:
         )
 
     def _render_sorted_results(self, results: list[ScoreResult]) -> None:
+        self.sort_column = "score"
+        self.sort_reverse = True
         self._clear_results()
+        self._configure_tree_headings()
         for rank, result in enumerate(results, start=1):
             image = self._make_thumbnail(result.path)
             key = str(result.path)
